@@ -2,57 +2,123 @@
 
 **面向集合通信流的轻量级离线语义校验器。**
 
-输入 PureCCL 生成的 flows CSV 与对应的 input JSON，判断该算子的通信流语义是否正确，输出 `PASS` / `FAIL` / `UNSUPPORTED` 以及可定位的失败原因。校验器只做静态分析，不介入算子运行，也不涉及真实硬件、CCU/AIV 子图、物理地址布局等细节。
+输入 PureCCL 生成的 flows CSV 与对应的 input JSON，对 flows 做静态语义模拟，判断其结果是否符合算子预期，输出 `PASS` / `FAIL` 以及可定位的失败原因。校验器不执行真实通信，也不涉及 CCU/AIV 子图、物理地址布局或硬件调度。
 
 ## 当前状态
 
-本仓目前只有设计文档与示例数据，**校验器尚未实现**。实现目标、规则与接口以 [`docs/07_flows_csv_semantic_checker_design.md`](docs/07_flows_csv_semantic_checker_design.md) 为准；`docs/01`～`06` 是对商用 `hccl_vm` checker 的笔记，仅作背景参考，其 CCU/AIV、同步资源冲突、多物理缓冲、大图校验等内容不在本轻量校验器范围内。
+当前为 C++17 实现，使用系统 Boost.PropertyTree 头文件读取 JSON。
 
-推荐实现方式：Python 3 标准库，无第三方依赖。
+已实现：
 
-## 校验流水线（目标）
+- 读取九列/十一列 flows CSV 和 input JSON；
+- 按 CSV 文件名中的 `op_<下标>_...` 绑定 `ops[]`（简化绑定规则，见下文）；
+- 每个 rank 一块逻辑内存的静态原子区间语义模拟，支持 `TRANS_MEM`（覆盖写）和 `REDUCE`（来源集合合并）；
+- `allreduce` 的最终来源集合比对。
 
+尚未实现：
+
+- 阶段 1～4 的输入、DAG、单流和并发冲突检查目前是占位实现，固定返回 `true`；
+- 最终契约只支持 `allreduce`，`reducescatter` / `allgather` 等其他算子暂不支持；
+- 当前只有 `PASS`/`FAIL`，不支持算子的错误会以 `FAIL` 输出，退出码仍为 `1`；
+- 尚未增加安全性检查和异常输入兜底，也没有构建脚本或自动化测试。
+
+## 快速开始
+
+环境要求：
+
+- 支持 C++17 的编译器（如 `g++`）；
+- 系统已安装 Boost 头文件（`boost/property_tree`）。
+
+无需 CMake，直接编译：
+
+```bash
+mkdir -p build
+g++ -std=c++17 -O2 -Wall -Wextra \
+  src/main.cpp src/io.cpp src/checker.cpp \
+  -o build/cclflows-check
 ```
-读取 input JSON / flows CSV
-  → 输入与 CSV 结构校验
-  → 任务图（DAG）与依赖一致性校验
-  → 单流合法性校验（rank / 偏移 / 长度 / 对齐 / 自重叠）
-  → 并发访问冲突校验（同 rank 地址空间上无先后约束的读写）
-  → 语义模拟（区间分段 + overwrite/reduce 传播）
-  → 算子 OUTPUT 契约校验
-  → 输出报告（PASS / FAIL / UNSUPPORTED + 诊断明细）
+
+运行仓库中的 AllReduce 正例：
+
+```bash
+./build/cclflows-check \
+  --input example/input1.json \
+  --flows example/op_000_allreduce.csv
 ```
 
-v1 目标支持 `allreduce`、`reducescatter`、`allgather`；`BATCH_*`、缺 `root` 字段的 broadcast/reduce/scatter、需要 counts/displs 的变长/全交换算子及 send/recv 返回 `UNSUPPORTED`。
+期望输出：
+
+```text
+PASS
+op=allreduce output contract matched
+```
+
+退出码为 `0`。也可以使用短参数 `-i`、`-f`、`-o`：
+
+```bash
+./build/cclflows-check \
+  -i example/input1.json \
+  -f example/op_000_allreduce.csv \
+  -o report.txt
+```
+
+当前 `example/op_001_reducescatter.csv` 会返回 `FAIL` 和 `E_UNSUPPORTED_OP`，因为 `reducescatter` 契约尚未实现。
+
+## 当前实现范围
+
+| 阶段 | 入口 | 当前实现 |
+|---|---|---|
+| 1 | `CheckInputAndCsv` | 占位，固定返回 `true` |
+| 2 | `CheckTaskGraph` | 占位，固定返回 `true` |
+| 3 | `CheckSingleFlow` | 占位，固定返回 `true` |
+| 4 | `CheckMemConflict` | 占位，固定返回 `true` |
+| 5 | `SimulateSemantics` | 按 CSV 输入顺序模拟 `TRANS_MEM` / `REDUCE` |
+| 6 | `CheckOutputContract` | 仅比对 `allreduce` 的输出来源集合 |
+
+语义模拟特点：
+
+- 预先按全部数据面流的偏移端点、`[0, data_size)` 和参与 rank 划分离散区间；
+- 每个 rank 的所有区间初始来源均为自身输入；
+- `TRANS_MEM` 覆盖目标来源，同 rank 区间重叠时先取源快照；
+- `REDUCE` 将源来源并入目标来源集合，当前不检查目标预填或 `reduce_op`；
+- 控制面流以及其他非 `TRANS_MEM` / `REDUCE` 任务类型不参与数据语义模拟。
+
+## 命令行
+
+| 参数 | 说明 |
+|---|---|
+| `-i` / `--input <file>` | input JSON 路径 |
+| `-f` / `--flows <file>` | flows CSV 路径 |
+| `-o` / `--output <file>` | 结果输出文件，默认输出到标准输出 |
+
+当前算子绑定规则：从 `--flows` 路径中查找 `op_`，截取其后到下一个 `_` 的数字作为 `ops[]` 下标；若路径中没有 `op_`，则取 `ops[0]`。尚未支持 `--op-index`、算子名校验和批量模式。
+
+退出码：`PASS` 返回 `0`，`FAIL` 返回 `1`。当前未实现 `--op-index`、`--layout`、`--json`、`UNSUPPORTED` 状态及退出码 `2`/`3`。
 
 ## 输入格式与示例
 
 - flows CSV 固定九列：`flow_id, task_type, src_rank, dst_rank, src_offset, dst_offset, datasize, deps, children`；可选末尾两列 `src_global_rank, dst_global_rank`。一个 CSV 对应 input JSON `ops[]` 中的一个算子。
-- 示例 flows 位于 `example/`：
+- 示例文件位于 `example/`：
+  - `example/input1.json`
   - `example/op_000_allreduce.csv`
-  - `example/op_001_reducescatter.csv`
-- 对应 input JSON 参考兄弟仓 `../PureCCL/examples/input/input1.json`。
+  - `example/op_001_reducescatter.csv`（当前契约尚未支持）
+- 对应 input JSON 也可参考兄弟仓 `../PureCCL/examples/input/input1.json`。
 
-设计草案中的命令行接口为 `ccflows-check --input <input.json> --flows <flows.csv> ...`（尚未实现，详见 `docs/07`）。
+## 当前契约比对规则
+
+仅支持 `op == "allreduce"`。对每个参与 rank 的 `[0, data_size)` 区间，逐个比较模拟后的原子段：
+
+- 预期来源 = 所有 `rankIds` 在相同偏移处的原始输入来源；
+- 实际来源必须与预期集合完全相等；
+- 不匹配时输出 `E_ALLREDUCE_SOURCE rank=... interval=[start,end) expected={...} actual={...}`；
+- 非 `allreduce` 算子输出 `E_UNSUPPORTED_OP op=...`。
+
+当前不单独检查输出缺口、`is_reduce` 属性或 `reduce_op` 类型。
 
 ## 文档索引
 
 | 文件 | 内容 |
 |---|---|
-| [`docs/07_flows_csv_semantic_checker_design.md`](docs/07_flows_csv_semantic_checker_design.md) | **本项目目标设计**：输入绑定、六阶段校验流水线、语义模拟、各算子 OUTPUT 契约、报告接口、错误码与边界 |
-| `docs/01_pipeline_and_graph.md` | 背景参考：hccl_vm checker 插件入口、单算子校验流程、任务图结构与成图规则 |
-| `docs/02_single_task_check.md` | 背景参考：单任务内存合法性校验规则 |
-| `docs/03_sync_conflict_check.md` | 背景参考：同步资源冲突校验规则 |
-| `docs/04_mem_conflict_check.md` | 背景参考：并发内存冲突校验规则 |
-| `docs/05_semantic_check.md` | 背景参考：语义校验规则（区间分段模型、overwrite/reduce 传播、OUTPUT 期望） |
-| `docs/06_big_graph_and_runtime.md` | 背景参考：大图校验、跳过/降级条件、结果与错误码 |
-
-`docs/01`～`06` 对应源码位于外部 `hcomm/test/hccl_vm`：
-
-- 插件入口：`src/plugin/checker/main.cc`
-- 流程编排：`src/plugin/checker/src/checker/checker.cc`
-- 任务图与各项检查：`src/plugin/checker/src/framework/task_graph_generator_v3/`
-- 各算子语义期望：`src/plugin/checker/src/framework/semantics_check/`
-- 大图校验：`src/plugin/checker/src/framework/big_graph_check/`
-- 错误码：`src/plugin/checker/src/utils/error_codes.h`
-- 官方上手文档：`docs/checker_quick_intro.md`
+| [`软件设计文档.md`](软件设计文档.md) | **当前实际实现设计**：代码结构、语义模拟、AllReduce 契约、报告与已知边界 |
+| [`docs/07_flows_csv_semantic_checker_design.md`](docs/07_flows_csv_semantic_checker_design.md) | **完整目标设计**：六阶段流水线、各算子 OUTPUT 契约、错误码与退出码草案；与当前实现的差异见文首状态说明 |
+| `docs/01_pipeline_and_graph.md` ～ `docs/06_big_graph_and_runtime.md` | 商用 `hccl_vm` checker 的背景参考笔记，不属于当前轻量 checker 实现范围 |

@@ -2,7 +2,7 @@
 
 目标：在 `CCLFlowsChecker` 中提供一个独立的语义校验工具，输入为 PureCCL 生成的 flows CSV 与对应的输入 JSON（`PureCCL/examples/input/input1.json` 格式），输出该 CSV 对应算子的语义是否正确（PASS/FAIL/UNSUPPORTED）以及可定位的失败原因。
 
-本方案只做设计，不绑定具体实现语言（推荐 Python 3 标准库实现，无第三方依赖）。
+本文为完整目标设计，不是当前实现清单。当前实现采用 C++17 + Boost.PropertyTree（见 `README.md` 和 `软件设计文档.md`），仅实现了阶段 5 的简化语义模拟和阶段 6 的 `allreduce` 来源集合比对；阶段 1～4 仍为占位实现，`reducescatter` / `allgather`、reduce 属性/预填检查、拓扑序模拟、`UNSUPPORTED` 状态、退出码 `2`/`3`、`--op-index` / `--layout` / `--json` 以及安全性检查均待实现。下文相关章节保留为目标设计要求。
 
 ---
 
@@ -280,6 +280,8 @@ ccflows-check --input <input.json> --flows <flows.csv> [--op-index N] [--layout 
 ---
 
 ## 7.11 验证方案（设计阶段）
+
+当前实现已验证：`example/op_000_allreduce.csv` + `example/input1.json` 应输出 `PASS`；`example/op_001_reducescatter.csv` 当前输出 `FAIL` / `E_UNSUPPORTED_OP`（`reducescatter` 契约未实现）。以下负例与单测方案尚未自动化覆盖，属于后续目标：
 
 用 PureCCL 现有输出与变异用例验证检查器本身：
 

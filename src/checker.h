@@ -20,7 +20,13 @@ bool CheckSingleFlow(const std::vector<Flow>& flows);
 bool CheckMemConflict(const std::vector<Flow>& flows);
 
 // 阶段 5：语义模拟（7.7）
-bool SimulateSemantics(const std::vector<Flow>& flows);
+bool SimulateSemantics(const std::vector<Flow>& flows,
+                       const OpSpec& op,
+                       SemanticMemory& memory);
 
-// 阶段 6：算子 OUTPUT 契约校验（7.8）
-bool CheckOutputContract(const std::vector<Flow>& flows);
+// 阶段 6：将模拟结果与算子 OUTPUT 契约逐段比对（7.8）。
+// 按 op 生成期望来源语义，检查 memory 中每个输出区间是否完全匹配；
+// 不匹配的详情追加到 details，并返回 false。
+bool CheckOutputContract(const SemanticMemory& memory,
+                         const OpSpec& op,
+                         std::vector<std::string>& details);
