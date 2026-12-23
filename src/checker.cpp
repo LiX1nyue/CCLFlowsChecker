@@ -80,10 +80,13 @@ auto FindSegment(std::vector<Segment>& segments, uint64_t offset) {
 }
 
 const Segment& SegmentAt(const std::vector<Segment>& segments, uint64_t offset) {
-    auto segment = std::lower_bound(segments.begin(), segments.end(), offset,
-                                    [](const Segment& item, uint64_t value) {
-                                        return item.start < value;
-                                    });
+    // 期望来源偏移可能落在原子段内部（例如 ReduceScatter 的
+    // 输出偏移映射到 rank 输入的 i*c+x），因此要找包含 offset 的段，
+    // 而不是只找 start 恰好等于 offset 的段。
+    auto segment = std::upper_bound(
+        segments.begin(), segments.end(), offset,
+        [](uint64_t value, const Segment& item) { return value < item.start; });
+    --segment;
     return *segment;
 }
 
@@ -159,8 +162,18 @@ bool CheckMemConflict(const std::vector<Flow>&) {
 bool SimulateSemantics(const std::vector<Flow>& flows,
                        const OpSpec& op,
                        SemanticMemory& memory) {
-    // 将期望输出边界和参与 rank 一并纳入离散化，供最终契约比较。
-    const std::vector<uint64_t> boundaries = {0, op.data_size};
+    const bool is_reduce_scatter =
+        op.op == "reducescatter" || op.op == "reduce_scatter";
+    const bool is_allgather = op.op == "allgather" || op.op == "all_gather";
+
+    // 将期望输出边界、算子分片边界和参与 rank 一并纳入离散化，供最终契约比较。
+    std::vector<uint64_t> boundaries = {0, op.data_size};
+    if (is_reduce_scatter || is_allgather) {
+        const uint64_t slice_size = op.data_size / op.rank_ids.size();
+        for (size_t i = 0; i <= op.rank_ids.size(); ++i) {
+            boundaries.push_back(slice_size * i);
+        }
+    }
     memory = BuildMemorySegments(flows, boundaries, op.rank_ids);
 
     // 2. 按照流依次执行内存拷贝与 reduce 的语义传播
@@ -170,15 +183,17 @@ bool SimulateSemantics(const std::vector<Flow>& flows,
     return true;
 }
 
-// 阶段 6：将语义模拟后的内存与 AllReduce 期望结果逐段比对。
-// 对每个参与 rank 的 [0, data_size) 区间，其每个原子段 [start, start+size)
-// 的来源集合必须恰好是：所有参与 rank 在相同偏移 start 处的原始输入来源。
+// 阶段 6：将语义模拟后的内存与集合通信算子的期望结果逐段比对。
 // memory 为模拟后的内存语义，op 提供参与 rank 和数据长度，
 // details 收集所有不匹配区间的诊断信息；全部匹配返回 true。
 bool CheckOutputContract(const SemanticMemory& memory,
                          const OpSpec& op,
                          std::vector<std::string>& details) {
-    if (op.op != "allreduce") {
+    const bool is_allreduce = op.op == "allreduce";
+    const bool is_reduce_scatter =
+        op.op == "reducescatter" || op.op == "reduce_scatter";
+    const bool is_allgather = op.op == "allgather" || op.op == "all_gather";
+    if (!is_allreduce && !is_reduce_scatter && !is_allgather) {
         details.push_back("E_UNSUPPORTED_OP op=" + op.op);
         return false;
     }
@@ -192,21 +207,47 @@ bool CheckOutputContract(const SemanticMemory& memory,
     }
 
     bool passed = true;
-    for (int rank : op.rank_ids) {
+    const uint64_t slice_size =
+        (is_reduce_scatter || is_allgather) ? op.data_size / op.rank_ids.size() : 0;
+    const uint64_t output_end = is_reduce_scatter ? slice_size : op.data_size;
+
+    for (size_t rank_index = 0; rank_index < op.rank_ids.size(); ++rank_index) {
+        const int rank = op.rank_ids[rank_index];
         const auto& segments = memory.at(rank);
         for (const Segment& segment : segments) {
-            // 只比较期望输出窗口 [0, data_size) 内的原子段。
-            if (segment.start >= op.data_size || segment.start + segment.size > op.data_size) continue;
+            // 只比较当前算子输出窗口内的原子段。
+            if (segment.start >= output_end || segment.start + segment.size > output_end) continue;
 
-            // AllReduce 后，每段都应合并所有参与 rank 在同一偏移处的原始输入。
             std::set<uint64_t> expected;
-            for (int source_rank : op.rank_ids) {
-                expected.insert(SegmentAt(memory.at(source_rank), segment.start).uid);
+            if (is_allreduce) {
+                // AllReduce 后，每段都应合并所有参与 rank 在同一偏移处的原始输入。
+                for (int source_rank : op.rank_ids) {
+                    expected.insert(SegmentAt(memory.at(source_rank), segment.start).uid);
+                }
+            } else if (is_reduce_scatter) {
+                // rank r_i 的输出 [0, c) 是所有 rank 输入第 i 段的规约结果。
+                const uint64_t input_offset = rank_index * slice_size + segment.start;
+                for (int source_rank : op.rank_ids) {
+                    expected.insert(SegmentAt(memory.at(source_rank), input_offset).uid);
+                }
+            } else {
+                // AllGather 的输出第 k 段来自 rank r_k 的输入 [0, c)。
+                const size_t source_index = segment.start / slice_size;
+                const uint64_t input_offset = segment.start % slice_size;
+                expected.insert(
+                    SegmentAt(memory.at(op.rank_ids[source_index]), input_offset).uid);
             }
 
             if (segment.sources != expected) {
                 std::ostringstream detail;
-                detail << "E_ALLREDUCE_SOURCE rank=" << rank << " interval=[" << segment.start << ','
+                if (is_allreduce) {
+                    detail << "E_ALLREDUCE_SOURCE";
+                } else if (is_reduce_scatter) {
+                    detail << "E_REDUCESCATTER_SOURCE";
+                } else {
+                    detail << "E_ALLGATHER_SOURCE";
+                }
+                detail << " rank=" << rank << " interval=[" << segment.start << ','
                        << segment.start + segment.size << ") expected="
                        << FormatSources(expected, origins) << " actual="
                        << FormatSources(segment.sources, origins);

@@ -119,6 +119,7 @@ op=allreduce output contract matched
 
 | 文件 | 内容 |
 |---|---|
+| [`算子规范.md`](算子规范.md) | **算子终态语义规范**：数据片定义，AllReduce / ReduceScatter / AllGather 的规范条款与 4-rank 文字图、数据片表 |
 | [`软件设计文档.md`](软件设计文档.md) | **当前实际实现设计**：代码结构、语义模拟、AllReduce 契约、报告与已知边界 |
 | [`docs/07_flows_csv_semantic_checker_design.md`](docs/07_flows_csv_semantic_checker_design.md) | **完整目标设计**：六阶段流水线、各算子 OUTPUT 契约、错误码与退出码草案；与当前实现的差异见文首状态说明 |
 | `docs/01_pipeline_and_graph.md` ～ `docs/06_big_graph_and_runtime.md` | 商用 `hccl_vm` checker 的背景参考笔记，不属于当前轻量 checker 实现范围 |
