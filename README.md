@@ -11,13 +11,14 @@
 已实现：
 
 - 读取九列/十一列 flows CSV 和 input JSON；
+- 校验已解析流的 ID、任务类型、rank 字段以及 `deps` / `children` 的双向一致性；
 - 按 CSV 文件名中的 `op_<下标>_...` 绑定 `ops[]`（简化绑定规则，见下文）；
 - 每个 rank 一块逻辑内存的静态原子区间语义模拟，支持 `TRANS_MEM`（覆盖写）和 `REDUCE`（来源集合合并）；
 - `allreduce` 的最终来源集合比对。
 
 尚未实现：
 
-- 阶段 1～4 的输入、DAG、单流和并发冲突检查目前是占位实现，固定返回 `true`；
+- 原始 JSON / CSV 格式校验尚未实现；
 - 最终契约只支持 `allreduce`，`reducescatter` / `allgather` 等其他算子暂不支持；
 - 当前只有 `PASS`/`FAIL`，不支持算子的错误会以 `FAIL` 输出，退出码仍为 `1`；
 - 尚未增加安全性检查和异常输入兜底，也没有构建脚本或自动化测试。
@@ -68,10 +69,10 @@ op=allreduce output contract matched
 
 | 阶段 | 入口 | 当前实现 |
 |---|---|---|
-| 1 | `CheckInputAndCsv` | 占位，固定返回 `true` |
-| 2 | `CheckTaskGraph` | 占位，固定返回 `true` |
-| 3 | `CheckSingleFlow` | 占位，固定返回 `true` |
-| 4 | `CheckMemConflict` | 占位，固定返回 `true` |
+| 1 | `CheckInputAndCsv` | 校验已解析的流记录及依赖引用，失败时终止流水线 |
+| 2 | `CheckTaskGraph` | 拓扑遍历所有任务；有环时报 `E_DAG_CYCLE` |
+| 3 | `CheckSingleFlow` | 检查数据面流的 rank、区间、元素对齐和同 rank 自重叠；原位操作仅警告 |
+| 4 | `CheckMemConflict` | 同 rank 区间重叠、至少一方写且两流无先后依赖时，报 `E_MEM_CONFLICT` |
 | 5 | `SimulateSemantics` | 按 CSV 输入顺序模拟 `TRANS_MEM` / `REDUCE` |
 | 6 | `CheckOutputContract` | 仅比对 `allreduce` 的输出来源集合 |
 
@@ -90,6 +91,7 @@ op=allreduce output contract matched
 | `-i` / `--input <file>` | input JSON 路径 |
 | `-f` / `--flows <file>` | flows CSV 路径 |
 | `-o` / `--output <file>` | 结果输出文件，默认输出到标准输出 |
+| `--no-check-mem-conflict` | 跳过阶段 4 并发内存冲突检查；默认开启 |
 
 当前算子绑定规则：从 `--flows` 路径中查找 `op_`，截取其后到下一个 `_` 的数字作为 `ops[]` 下标；若路径中没有 `op_`，则取 `ops[0]`。尚未支持 `--op-index`、算子名校验和批量模式。
 

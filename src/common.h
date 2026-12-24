@@ -44,4 +44,5 @@ struct OpSpec {
     std::string reduce_op;
     uint64_t data_size = 0;
     std::vector<int> rank_ids;
+    std::string data_type;  // 由当前算子决定流的元素对齐要求
 };

@@ -19,6 +19,7 @@ OpSpec ReadOpSpec(const std::string& path, const std::string& flows_path) {
         OpSpec op;
         op.op = entry.second.get<std::string>("op");
         op.reduce_op = entry.second.get<std::string>("reduce_op", "");
+        op.data_type = entry.second.get<std::string>("data_type", "");
         op.data_size = entry.second.get<uint64_t>("data_size");
         for (const auto& rank : entry.second.get_child("rankIds")) {
             op.rank_ids.push_back(rank.second.get_value<int>());
@@ -36,41 +37,51 @@ OpSpec ReadOpSpec(const std::string& path, const std::string& flows_path) {
 }  // namespace
 
 // 用法:
-//   cclflows-check --input <input.json> --flows <flows.csv> --output <report.txt>
+//   cclflows-check --input <input.json> --flows <flows.csv> [--output <report.txt>]
+//   添加 --no-check-mem-conflict 可跳过阶段 4 的并发内存冲突检查。
 
 int main(int argc, char** argv) {
     std::string input_json;
     std::string flows_csv;
     std::string output_file = "-";
+    bool check_mem_conflict = true;
 
-    for (int i = 1; i + 1 < argc; i += 2) {
+    for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "-i" || arg == "--input") {
+        if (arg == "--no-check-mem-conflict") {
+            check_mem_conflict = false;
+        } else if ((arg == "-i" || arg == "--input") && i + 1 < argc) {
             input_json = argv[i + 1];
-        } else if (arg == "-f" || arg == "--flows") {
+            ++i;
+        } else if ((arg == "-f" || arg == "--flows") && i + 1 < argc) {
             flows_csv = argv[i + 1];
-        } else if (arg == "-o" || arg == "--output") {
+            ++i;
+        } else if ((arg == "-o" || arg == "--output") && i + 1 < argc) {
             output_file = argv[i + 1];
+            ++i;
         }
     }
     std::vector<Flow> flows = io::ReadFlowsCsv(flows_csv);
     const OpSpec op = ReadOpSpec(input_json, flows_csv);
 
-    const std::vector<std::pair<std::string, bool (*)(const std::vector<Flow>&)>> gates = {
-        {"CheckInputAndCsv", CheckInputAndCsv},
-        {"CheckTaskGraph", CheckTaskGraph},
-        {"CheckSingleFlow", CheckSingleFlow},
-        {"CheckMemConflict", CheckMemConflict},
-    };
-
-    for (const auto& [name, gate] : gates) {
-        if (!gate(flows)) {
-            io::WriteResult(output_file, "FAIL", {"failed at " + name});
-            return 1;
-        }
+    if (!CheckInputAndCsv(flows)) {
+        io::WriteResult(output_file, "FAIL", {"failed at CheckInputAndCsv"});
+        return 1;
+    }
+    if (!CheckTaskGraph(flows)) {
+        io::WriteResult(output_file, "FAIL", {"E_DAG_CYCLE"});
+        return 1;
     }
 
     std::vector<std::string> details;
+    if (!CheckSingleFlow(flows, op, details)) {
+        io::WriteResult(output_file, "FAIL", details);
+        return 1;
+    }
+    if (check_mem_conflict && !CheckMemConflict(flows, details)) {
+        io::WriteResult(output_file, "FAIL", details);
+        return 1;
+    }
     SemanticMemory memory;
     if (!SimulateSemantics(flows, op, memory) ||
         !CheckOutputContract(memory, op, details)) {
@@ -78,6 +89,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    io::WriteResult(output_file, "PASS", {"op=" + op.op + " output contract matched"});
+    details.push_back("op=" + op.op + " output contract matched");
+    io::WriteResult(output_file, "PASS", details);
     return 0;
 }
