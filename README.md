@@ -14,12 +14,13 @@
 - 校验已解析流的 ID、任务类型、rank 字段以及 `deps` / `children` 的双向一致性；
 - 按 CSV 文件名中的 `op_<下标>_...` 绑定 `ops[]`（简化绑定规则，见下文）；
 - 每个 rank 一块逻辑内存的静态原子区间语义模拟，支持 `TRANS_MEM`（覆盖写）和 `REDUCE`（来源集合合并）；
-- `allreduce` 的最终来源集合比对。
+- `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather`、`alltoall` / `all_to_all` 的最终来源集合比对；
+- 算子语义检查解耦：每个算子独立实现 `OutputContract` 并自注册，`checker.cpp` 不包含具体算子契约。
 
 尚未实现：
 
 - 原始 JSON / CSV 格式校验尚未实现；
-- 最终契约只支持 `allreduce`，`reducescatter` / `allgather` 等其他算子暂不支持；
+- 其他集合通信算子暂不支持；
 - 当前只有 `PASS`/`FAIL`，不支持算子的错误会以 `FAIL` 输出，退出码仍为 `1`；
 - 尚未增加安全性检查和异常输入兜底，也没有构建脚本或自动化测试。
 
@@ -36,6 +37,10 @@
 mkdir -p build
 g++ -std=c++17 -O2 -Wall -Wextra \
   src/main.cpp src/io.cpp src/checker.cpp \
+  src/semantic_checkers/semantic_allreduce.cpp \
+  src/semantic_checkers/semantic_allgather.cpp \
+  src/semantic_checkers/semantic_reducescatter.cpp \
+  src/semantic_checkers/semantic_alltoall.cpp \
   -o build/cclflows-check
 ```
 
@@ -63,7 +68,7 @@ op=allreduce output contract matched
   -o report.txt
 ```
 
-当前 `example/op_001_reducescatter.csv` 会返回 `FAIL` 和 `E_UNSUPPORTED_OP`，因为 `reducescatter` 契约尚未实现。
+当前 `example/op_001_reducescatter.csv` 会返回 `FAIL` 和 `E_REDUCESCATTER_SOURCE`，该样例的流与当前 ReduceScatter 输出布局契约不匹配。
 
 ## 当前实现范围
 
@@ -73,8 +78,8 @@ op=allreduce output contract matched
 | 2 | `CheckTaskGraph` | 拓扑遍历所有任务；有环时报 `E_DAG_CYCLE` |
 | 3 | `CheckSingleFlow` | 检查数据面流的 rank、区间、元素对齐和同 rank 自重叠；原位操作仅警告 |
 | 4 | `CheckMemConflict` | 同 rank 区间重叠、至少一方写且两流无先后依赖时，报 `E_MEM_CONFLICT` |
-| 5 | `SimulateSemantics` | 按 CSV 输入顺序模拟 `TRANS_MEM` / `REDUCE` |
-| 6 | `CheckOutputContract` | 仅比对 `allreduce` 的输出来源集合 |
+| 5 | `SimulateSemantics` | 按 CSV 输入顺序模拟 `TRANS_MEM` / `REDUCE`，由算子契约附加离散化边界 |
+| 6 | `CheckOutputContract` | 通过 `OutputContractRegistry` 分发到各算子独立实现，比对输出来源集合 |
 
 语义模拟特点：
 
@@ -103,17 +108,18 @@ op=allreduce output contract matched
 - 示例文件位于 `example/`：
   - `example/input1.json`
   - `example/op_000_allreduce.csv`
-  - `example/op_001_reducescatter.csv`（当前契约尚未支持）
+  - `example/op_001_reducescatter.csv`（与当前 ReduceScatter 输出布局契约不匹配，用于展示失败诊断）
 - 对应 input JSON 也可参考兄弟仓 `../PureCCL/examples/input/input1.json`。
 
 ## 当前契约比对规则
 
-仅支持 `op == "allreduce"`。对每个参与 rank 的 `[0, data_size)` 区间，逐个比较模拟后的原子段：
+支持 `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather`、`alltoall` / `all_to_all`，分别实现在 `src/semantic_checkers/semantic_allreduce.cpp`、`src/semantic_checkers/semantic_reducescatter.cpp`、`src/semantic_checkers/semantic_allgather.cpp`、`src/semantic_checkers/semantic_alltoall.cpp`，通过 `src/semantic_checkers/semantic_checker.h` 中的 `OutputContract` 接口和注册表自注册；该头文件仅保留声明，通用语义检查逻辑位于 `src/checker.cpp`。通用检查器对每个参与 rank 的输出窗口逐个比较模拟后的原子段，实际来源集合必须与预期集合完全相等：
 
-- 预期来源 = 所有 `rankIds` 在相同偏移处的原始输入来源；
-- 实际来源必须与预期集合完全相等；
-- 不匹配时输出 `E_ALLREDUCE_SOURCE rank=... interval=[start,end) expected={...} actual={...}`；
-- 非 `allreduce` 算子输出 `E_UNSUPPORTED_OP op=...`。
+- `allreduce`：所有 rank 输出 `[0, data_size)`，每段预期来源为全部 `rankIds` 在相同偏移处的原始输入；失败报 `E_ALLREDUCE_SOURCE`；
+- `reduce_scatter`：采用 in-place 分片布局，rank `r_i`（`i` 为 `rankIds` 下标）的输出窗口为 `[i*c, (i+1)*c)`（`c = data_size / rankIds.size()`），偏移 `i*c + x` 的预期来源为全部 `rankIds` 在输入偏移 `i*c + x` 处的原始输入；失败报 `E_REDUCESCATTER_SOURCE`；
+- `allgather`：所有 rank 输出 `[0, data_size)`，第 `k` 段预期来源为 `rankIds[k]` 的输入 `[0, c)`；失败报 `E_ALLGATHER_SOURCE`；
+- `alltoall`：所有 rank 输出 `[0, data_size)`，rank `r_i` 输出第 `k` 段（偏移 `k*c + x`）的预期来源为 `rankIds[k]` 的输入偏移 `i*c + x`；失败报 `E_ALLTOALL_SOURCE`；
+- 非以上算子输出 `E_UNSUPPORTED_OP op=...`。
 
 当前不单独检查输出缺口、`is_reduce` 属性或 `reduce_op` 类型。
 
