@@ -118,7 +118,7 @@ op=allreduce output contract matched
 - `allreduce`：所有 rank 输出 `[0, data_size)`，每段预期来源为全部 `rankIds` 在相同偏移处的原始输入；失败报 `E_ALLREDUCE_SOURCE`；
 - `reduce_scatter`：采用 in-place 分片布局，rank `r_i`（`i` 为 `rankIds` 下标）的输出窗口为 `[i*c, (i+1)*c)`（`c = data_size / rankIds.size()`），偏移 `i*c + x` 的预期来源为全部 `rankIds` 在输入偏移 `i*c + x` 处的原始输入；失败报 `E_REDUCESCATTER_SOURCE`；
 - `allgather`：所有 rank 输出 `[0, data_size)`，第 `k` 段预期来源为 `rankIds[k]` 的输入 `[0, c)`；失败报 `E_ALLGATHER_SOURCE`；
-- `alltoall`：所有 rank 输出 `[0, data_size)`，rank `r_i` 输出第 `k` 段（偏移 `k*c + x`）的预期来源为 `rankIds[k]` 的输入偏移 `i*c + x`；失败报 `E_ALLTOALL_SOURCE`；
+- `alltoall`：out-of-place 布局，输入位于 `[0, data_size)`、输出位于 `[data_size, 2*data_size)`；rank `r_i` 输出第 `k` 段（偏移 `data_size + k*c + x`）的预期来源为 `rankIds[k]` 的输入偏移 `i*c + x`；失败报 `E_ALLTOALL_SOURCE`；
 - 非以上算子输出 `E_UNSUPPORTED_OP op=...`。
 
 当前不单独检查输出缺口、`is_reduce` 属性或 `reduce_op` 类型。

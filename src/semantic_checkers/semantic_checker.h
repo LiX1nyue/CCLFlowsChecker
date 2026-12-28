@@ -22,6 +22,10 @@ public:
     // 的分片边界）。边界会与流端点、0 和 data_size 一起排序去重。
     virtual void AddBoundaries(const OpSpec& op, std::vector<uint64_t>& boundaries) const = 0;
 
+    // 单块逻辑内存中允许流访问的总范围 [0, MemorySize(op))。
+    // 大多数算子与 data_size 相同；out-of-place 算子可声明更大的区间。
+    virtual uint64_t MemorySize(const OpSpec& op) const = 0;
+
     // 当前算子对 rank_index（rankIds 下标）的输出窗口为 [begin, end)。
     virtual uint64_t OutputWindowBegin(const OpSpec& op, size_t rank_index) const = 0;
     virtual uint64_t OutputWindowEnd(const OpSpec& op, size_t rank_index) const = 0;

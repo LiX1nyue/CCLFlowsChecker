@@ -257,6 +257,8 @@ bool CheckSingleFlow(const std::vector<Flow>& flows, const OpSpec& op,
         }
     }
 
+    const OutputContract* contract = OutputContractRegistry::Instance().Find(op.op);
+    const uint64_t memory_size = contract == nullptr ? op.data_size : contract->MemorySize(op);
     const std::set<int> ranks(op.rank_ids.begin(), op.rank_ids.end());
     for (const Flow& flow : flows) {
         if (!IsDataFlow(flow)) continue;
@@ -267,9 +269,9 @@ bool CheckSingleFlow(const std::vector<Flow>& flows, const OpSpec& op,
         }
 
         // 先验证长度，再用减法比较最大合法起点，避免 offset + datasize 回绕。
-        if (flow.datasize == 0 || flow.datasize > op.data_size ||
-            flow.src_offset > op.data_size - flow.datasize ||
-            flow.dst_offset > op.data_size - flow.datasize) {
+        if (flow.datasize == 0 || flow.datasize > memory_size ||
+            flow.src_offset > memory_size - flow.datasize ||
+            flow.dst_offset > memory_size - flow.datasize) {
             details.push_back("E_RANGE flow_id=" + flow.flow_id);
             return false;
         }
