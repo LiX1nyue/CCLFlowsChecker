@@ -15,10 +15,6 @@ public:
         }
     }
 
-    uint64_t MemorySize(const OpSpec& op) const override {
-        return op.data_size;
-    }
-
     uint64_t OutputWindowBegin(const OpSpec& op, size_t rank_index) const override {
         return rank_index * SliceSize(op);
     }

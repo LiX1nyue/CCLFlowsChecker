@@ -202,16 +202,13 @@ Segment = {
 3. **allgather**
    - 每个 rank 的 `[0, D)` 输出为按 `rankIds` 顺序拼接的各 rank 输入分片（`chunk = D/n`）：
      偏移 `k*chunk + x` 的来源为 `(rankIds[k], x)`，`is_reduce=false`。
-4. **alltoall**
-   - 采用 out-of-place 布局：输入位于 `[0, D)`，输出位于 `[D, 2D)`；令 `chunk = D / n`，输出窗口为 `[D, 2D)`，按 `rankIds` 下标顺序分块，第 `k` 块来自 `rankIds[k]` 的输入第 `i` 块（偏移 `i*chunk + x`）；
-   - 输出每段必须恰好有一个来源，不允许归约合并。
-5. **allgatherv / reducescatterv / alltoallv / alltoallvc**
+4. **allgatherv / reducescatterv / alltoall / alltoallv / alltoallvc**
    - PureCCL 当前 `OpTask` 没有 counts/displs 等描述符，无法确定期望布局；v1 返回 UNSUPPORTED，待输入 JSON 扩展后支持。
-6. **broadcast / reduce / scatter**
+5. **broadcast / reduce / scatter**
    - 当前 input JSON 无 `root` 字段，无法确定 root；v1 返回 UNSUPPORTED，待扩展 root 字段后按 hccl_vm 语义实现。
-7. **send / recv / batchsendrecv**
+6. **send / recv / batchsendrecv**
    - 当前输入格式无配对信息，v1 返回 UNSUPPORTED。
-8. 未知 `op`：UNSUPPORTED。
+7. 未知 `op`：UNSUPPORTED。
 
 ### 7.8.2 结果判定
 

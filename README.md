@@ -14,7 +14,7 @@
 - 校验已解析流的 ID、任务类型、rank 字段以及 `deps` / `children` 的双向一致性；
 - 按 CSV 文件名中的 `op_<下标>_...` 绑定 `ops[]`（简化绑定规则，见下文）；
 - 每个 rank 一块逻辑内存的静态原子区间语义模拟，支持 `TRANS_MEM`（覆盖写）和 `REDUCE`（来源集合合并）；
-- `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather`、`alltoall` / `all_to_all` 的最终来源集合比对；
+- `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather` 的最终来源集合比对；
 - 算子语义检查解耦：每个算子独立实现 `OutputContract` 并自注册，`checker.cpp` 不包含具体算子契约。
 
 尚未实现：
@@ -40,7 +40,6 @@ g++ -std=c++17 -O2 -Wall -Wextra \
   src/semantic_checkers/semantic_allreduce.cpp \
   src/semantic_checkers/semantic_allgather.cpp \
   src/semantic_checkers/semantic_reducescatter.cpp \
-  src/semantic_checkers/semantic_alltoall.cpp \
   -o build/cclflows-check
 ```
 
@@ -113,12 +112,11 @@ op=allreduce output contract matched
 
 ## 当前契约比对规则
 
-支持 `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather`、`alltoall` / `all_to_all`，分别实现在 `src/semantic_checkers/semantic_allreduce.cpp`、`src/semantic_checkers/semantic_reducescatter.cpp`、`src/semantic_checkers/semantic_allgather.cpp`、`src/semantic_checkers/semantic_alltoall.cpp`，通过 `src/semantic_checkers/semantic_checker.h` 中的 `OutputContract` 接口和注册表自注册；该头文件仅保留声明，通用语义检查逻辑位于 `src/checker.cpp`。通用检查器对每个参与 rank 的输出窗口逐个比较模拟后的原子段，实际来源集合必须与预期集合完全相等：
+支持 `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather`，分别实现在 `src/semantic_checkers/semantic_allreduce.cpp`、`src/semantic_checkers/semantic_reducescatter.cpp`、`src/semantic_checkers/semantic_allgather.cpp`，通过 `src/semantic_checkers/semantic_checker.h` 中的 `OutputContract` 接口和注册表自注册；该头文件仅保留声明，通用语义检查逻辑位于 `src/checker.cpp`。通用检查器对每个参与 rank 的输出窗口逐个比较模拟后的原子段，实际来源集合必须与预期集合完全相等：
 
 - `allreduce`：所有 rank 输出 `[0, data_size)`，每段预期来源为全部 `rankIds` 在相同偏移处的原始输入；失败报 `E_ALLREDUCE_SOURCE`；
 - `reduce_scatter`：采用 in-place 分片布局，rank `r_i`（`i` 为 `rankIds` 下标）的输出窗口为 `[i*c, (i+1)*c)`（`c = data_size / rankIds.size()`），偏移 `i*c + x` 的预期来源为全部 `rankIds` 在输入偏移 `i*c + x` 处的原始输入；失败报 `E_REDUCESCATTER_SOURCE`；
 - `allgather`：所有 rank 输出 `[0, data_size)`，第 `k` 段预期来源为 `rankIds[k]` 的输入 `[0, c)`；失败报 `E_ALLGATHER_SOURCE`；
-- `alltoall`：out-of-place 布局，输入位于 `[0, data_size)`、输出位于 `[data_size, 2*data_size)`；rank `r_i` 输出第 `k` 段（偏移 `data_size + k*c + x`）的预期来源为 `rankIds[k]` 的输入偏移 `i*c + x`；失败报 `E_ALLTOALL_SOURCE`；
 - 非以上算子输出 `E_UNSUPPORTED_OP op=...`。
 
 当前不单独检查输出缺口、`is_reduce` 属性或 `reduce_op` 类型。
