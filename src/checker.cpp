@@ -6,14 +6,13 @@
 #include <sstream>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
+#include "mem_conflict_checkers/mem_conflict_checker.h"
 #include "semantic_checkers/semantic_checker.h"
+#include "semantic_checkers/semantic_helpers.h"
 
 namespace {
-
-using Memory = std::map<int, std::vector<Segment>>;
 
 bool IsDataFlow(const Flow& flow) {
     return flow.task_type == "TRANS_MEM" || flow.task_type == "REDUCE";
@@ -32,121 +31,12 @@ FlowIndex IndexFlows(const std::vector<Flow>& flows) {
     return index;
 }
 
-struct MemoryAccess {
-    uint64_t begin;
-    uint64_t end;
-    size_t flow;
-    bool write;
-};
-
-// 从起点只沿一个方向查找。分别搜索祖先和后代，不会把有共同前驱的兄弟节点误判为有序。
-void CollectRelatedFlows(size_t origin, bool predecessors, const std::vector<Flow>& flows,
-                         const FlowIndex& index, std::unordered_set<size_t>& ordered) {
-    std::vector<size_t> pending{origin};
-    while (!pending.empty()) {
-        const size_t current = pending.back();
-        pending.pop_back();
-        const auto& edges = predecessors ? flows[current].deps : flows[current].children;
-        for (const auto& id : edges) {
-            const size_t next = index.at(id);
-            if (ordered.insert(next).second) pending.push_back(next);
-        }
-    }
-}
-
 // 检查流的一端（源或目标）。解析后的 -1 表示未填写；只有控制面任务
 // 可以省略 rank，且此时对应的 global rank 也必须省略。
 // 九列格式没有 global rank；十一列格式若填写了它，当前按相同编号比较。
 bool ValidCsvRank(int rank, int global_rank, bool optional) {
     if (rank == -1) return optional && global_rank == -1;
     return rank >= 0 && (global_rank == -1 || global_rank == rank);
-}
-
-// 语义检查第一步：根据数据面流的偏移端点划分内存原子段。
-// 返回每个 rank 的原子区间数组，并初始化各自输入的来源语义。
-Memory BuildMemorySegments(const std::vector<Flow>& flows,
-                           const std::vector<uint64_t>& expected_boundaries = {},
-                           const std::vector<int>& expected_ranks = {}) {
-    Memory memory;
-    std::vector<uint64_t> boundaries = {0};
-    boundaries.insert(boundaries.end(), expected_boundaries.begin(), expected_boundaries.end());
-
-    // 1. 收集参与数据搬运/归约的 rank，以及每条流的源/目标起止偏移
-    for (const Flow& flow : flows) {
-        if (!IsDataFlow(flow)) continue;
-
-        memory.try_emplace(flow.src_rank);
-        memory.try_emplace(flow.dst_rank);
-
-        boundaries.push_back(flow.src_offset);
-        boundaries.push_back(flow.src_offset + flow.datasize);
-        boundaries.push_back(flow.dst_offset);
-        boundaries.push_back(flow.dst_offset + flow.datasize);
-    }
-    for (int rank : expected_ranks) memory.try_emplace(rank);
-
-    // 2. 边界去重排序，得到所有 rank 共用的原子区间划分
-    std::sort(boundaries.begin(), boundaries.end());
-    boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
-
-    // 3. 为每个 rank 的每个原子区间创建 Segment，分配全局 uid 并初始化来源哈希
-    uint64_t next_uid = 0;
-    for (auto& [rank, segments] : memory) {
-        segments.resize(boundaries.size() - 1);
-        for (size_t i = 0; i < segments.size(); ++i) {
-            Segment& segment = segments[i];
-            segment.uid = next_uid++;
-            segment.start = boundaries[i];
-            segment.size = boundaries[i + 1] - boundaries[i];
-            // 初始状态下，每段数据都来自自身（即本 rank 的输入）
-            segment.hash = MakeInitialSegmentHash(segment.uid);
-        }
-    }
-    return memory;
-}
-
-// 流的起止偏移都已参与划分，可直接按段起点二分定位。
-auto FindSegment(std::vector<Segment>& segments, uint64_t offset) {
-    return std::lower_bound(segments.begin(), segments.end(), offset,
-                            [](const Segment& segment, uint64_t value) {
-                                return segment.start < value;
-                            });
-}
-
-void ExecuteDataFlow(const Flow& flow, Memory& memory) {
-    const bool same_rank = flow.src_rank == flow.dst_rank;
-    // 完全相同的区间自拷贝或自归约都不会改变来源哈希。
-    if (same_rank && flow.src_offset == flow.dst_offset) return;
-
-    auto& src_segments = memory[flow.src_rank];
-    auto src = FindSegment(src_segments, flow.src_offset);
-    auto dst = FindSegment(memory[flow.dst_rank], flow.dst_offset);
-
-    // 只有同 rank 的读写区间重叠时，才需要保存源快照。
-    std::vector<Segment> snapshot;
-    if (same_rank && flow.src_offset < flow.dst_offset + flow.datasize &&
-        flow.dst_offset < flow.src_offset + flow.datasize) {
-        snapshot.assign(src, FindSegment(src_segments, flow.src_offset + flow.datasize));
-        src = snapshot.begin();
-    }
-
-    // 按流内相对偏移同步扫描两侧，谁先到段尾就推进谁。
-    const bool overwrite = flow.task_type == "TRANS_MEM";
-    uint64_t pos = 0;
-    while (pos < flow.datasize) {
-        // 一个目标段可能对应多个源段，覆盖写仅在首次进入目标段时替换哈希。
-        if (overwrite && dst->start == flow.dst_offset + pos) {
-            dst->hash = src->hash;
-        } else {
-            CombineSegmentHash(dst->hash, src->hash);
-        }
-
-        const uint64_t src_end = src->start + src->size - flow.src_offset;
-        const uint64_t dst_end = dst->start + dst->size - flow.dst_offset;
-        pos = std::min(src_end, dst_end);
-        if (pos == src_end) ++src;
-        if (pos == dst_end) ++dst;
-    }
 }
 
 }  // namespace
@@ -276,77 +166,15 @@ bool CheckSingleFlow(const std::vector<Flow>& flows, const OpSpec& op,
     return true;
 }
 
-namespace {
-
-using RankAccesses = std::map<int, std::vector<MemoryAccess>>;
-
-RankAccesses CollectRankAccesses(const std::vector<Flow>& flows) {
-    // 1. 收集访问。每个 rank 有独立的逻辑内存，相同偏移在不同 rank 上不冲突。
-    // TRANS_MEM 和 REDUCE 均登记源 READ、目标 WRITE。归约会修改目标，因此即使两条流
-    // 都执行 sum，也要检查目标写写冲突。阶段 3 已确认长度非零且区间终点不会溢出。
-    RankAccesses by_rank;
-    for (size_t i = 0; i < flows.size(); ++i) {
-        const Flow& flow = flows[i];
-        if (!IsDataFlow(flow)) continue;
-        by_rank[flow.src_rank].push_back({flow.src_offset, flow.src_offset + flow.datasize, i, false});
-        by_rank[flow.dst_rank].push_back({flow.dst_offset, flow.dst_offset + flow.datasize, i, true});
-    }
-    return by_rank;
-}
-
-using AccessesByEnd = std::multimap<uint64_t, const MemoryAccess*>;
-
-// 历史访问的起点都不晚于 current；按终点找到第一条 end > current.begin 的访问，
-// 从它开始的每条都与 current 重叠。end 相等时只是首尾相接，不会进入候选。
-const MemoryAccess* FindUnorderedOverlap(const AccessesByEnd& history, const MemoryAccess& current,
-                                         const std::vector<Flow>& flows, const FlowIndex& index,
-                                         std::unordered_set<size_t>& ordered) {
-    for (auto it = history.upper_bound(current.begin); it != history.end(); ++it) {
-        const MemoryAccess& other = *it->second;
-        if (other.flow == current.flow) continue;
-
-        // 首次遇到其他流才遍历依赖图。同一次访问的读、写候选共用搜索结果。
-        if (ordered.empty()) {
-            ordered.insert(current.flow);
-            CollectRelatedFlows(current.flow, true, flows, index, ordered);   // 全部前驱
-            CollectRelatedFlows(current.flow, false, flows, index, ordered);  // 全部后继
-        }
-        if (!ordered.count(other.flow)) return &other;
-    }
-    return nullptr;
-}
-
-}  // namespace
-
 bool CheckMemConflict(const std::vector<Flow>& flows, std::vector<std::string>& details) {
-    auto by_rank = CollectRankAccesses(flows);
-    // 控制流没有读写区间，但索引必须覆盖全部流，否则 A → WAIT → B 会丢失先后关系。
-    const FlowIndex index = IndexFlows(flows);
-    for (auto& [rank, accesses] : by_rank) {
-        std::stable_sort(accesses.begin(), accesses.end(), [](const MemoryAccess& a, const MemoryAccess& b) {
-            return a.begin < b.begin;
-        });
-        AccessesByEnd reads, writes;
-        for (const MemoryAccess& current : accesses) {
-            // 读只可能与之前的写冲突；写既可能与之前的写冲突，也可能与之前的读冲突。
-            std::unordered_set<size_t> ordered;
-            const MemoryAccess* other = FindUnorderedOverlap(writes, current, flows, index, ordered);
-            if (!other && current.write) other = FindUnorderedOverlap(reads, current, flows, index, ordered);
-            if (other) {
-                std::ostringstream error;
-                error << "E_MEM_CONFLICT rank=" << rank << " interval=[" << current.begin << ','
-                      << std::min(current.end, other->end) << ") flow_id=" << flows[other->flow].flow_id
-                      << " access=" << (other->write ? "WRITE" : "READ")
-                      << " flow_id=" << flows[current.flow].flow_id
-                      << " access=" << (current.write ? "WRITE" : "READ");
-                details.push_back(error.str());
-                return false;
-            }
-            if (current.write) writes.emplace(current.end, &current);
-            else reads.emplace(current.end, &current);
-        }
+    // 选择检查方式：按默认名称从注册表取得当前实现，具体算法与 checker.cpp 解耦。
+    const MemConflictChecker* checker = SelectMemConflictChecker();
+    if (checker == nullptr) {
+        details.push_back(std::string("E_MEM_CONFLICT_CHECKER_NOT_FOUND name=") +
+                          kDefaultMemConflictCheckerName);
+        return false;
     }
-    return true;
+    return checker->Check(flows, details);
 }
 
 bool CheckMemConflict(const std::vector<Flow>& flows) {
@@ -370,54 +198,6 @@ bool SimulateSemantics(const std::vector<Flow>& flows,
     }
     return true;
 }
-
-const Segment& SegmentAt(const std::vector<Segment>& segments, uint64_t offset) {
-    // 期望来源偏移可能落在原子段内部（例如 ReduceScatter 的
-    // 输出偏移映射到 rank 输入的 i*c+x），因此要找包含 offset 的段，
-    // 而不是只找 start 恰好等于 offset 的段。
-    auto segment = std::upper_bound(
-        segments.begin(), segments.end(), offset,
-        [](uint64_t value, const Segment& item) { return value < item.start; });
-    --segment;
-    return *segment;
-}
-
-OutputContractRegistry& OutputContractRegistry::Instance() {
-    static OutputContractRegistry registry;
-    return registry;
-}
-
-void OutputContractRegistry::Register(const std::string& op, Factory factory) {
-    factories_.emplace(op, std::move(factory));
-}
-
-const OutputContract* OutputContractRegistry::Find(const std::string& op) const {
-    const auto factory = factories_.find(op);
-    if (factory == factories_.end()) return nullptr;
-    auto instance = instances_.find(op);
-    if (instance == instances_.end()) {
-        instance = instances_.emplace(op, factory->second()).first;
-    }
-    return instance->second.get();
-}
-
-OutputContractRegistrar::OutputContractRegistrar(std::initializer_list<const char*> names,
-                                                 OutputContractRegistry::Factory factory) {
-    for (const char* name : names) {
-        OutputContractRegistry::Instance().Register(name, factory);
-    }
-}
-
-namespace {
-
-std::string FormatHash(const SegmentHash& hash) {
-    std::ostringstream text;
-    text << "{sum=" << hash.sum_hash << ",xor=" << hash.xor_hash
-         << ",count=" << hash.count << '}';
-    return text.str();
-}
-
-}  // namespace
 
 // 阶段 6：将语义模拟后的内存与集合通信算子的期望结果逐段比对。
 // memory 为模拟后的内存语义，op 提供参与 rank 和数据长度，

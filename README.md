@@ -15,7 +15,8 @@
 - 按 CSV 文件名中的 `op_<下标>_...` 绑定 `ops[]`（简化绑定规则，见下文）；
 - 每个 rank 一块逻辑内存的静态原子区间语义模拟，支持 `TRANS_MEM`（覆盖写）和 `REDUCE`（来源哈希合并）；
 - `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather` 的最终来源哈希比对；
-- 算子语义检查解耦：每个算子独立实现 `OutputContract` 并自注册，`checker.cpp` 不包含具体算子契约。
+- 算子语义检查解耦：每个算子独立实现 `OutputContract` 并自注册，`checker.cpp` 不包含具体算子契约；
+- 内存冲突检查解耦：`CheckMemConflict` 只负责选择检查方式并调用抽象接口，具体检查方式实现自注册在 `src/mem_conflict_checkers/`，当前默认实现为 `dependency_closure`。
 
 尚未实现：
 
@@ -37,6 +38,10 @@
 mkdir -p build
 g++ -std=c++17 -O2 -Wall -Wextra \
   src/main.cpp src/io.cpp src/checker.cpp \
+  src/mem_conflict_checkers/mem_conflict_checker.cpp \
+  src/mem_conflict_checkers/mem_conflict_checker_dependency_closure.cpp \
+  src/semantic_checkers/semantic_checker.cpp \
+  src/semantic_checkers/semantic_helpers.cpp \
   src/semantic_checkers/semantic_allreduce.cpp \
   src/semantic_checkers/semantic_allgather.cpp \
   src/semantic_checkers/semantic_reducescatter.cpp \
@@ -76,7 +81,7 @@ op=allreduce output contract matched
 | 1 | `CheckInputAndCsv` | 校验已解析的流记录及依赖引用，失败时终止流水线 |
 | 2 | `CheckTaskGraph` | 拓扑遍历所有任务；有环时报 `E_DAG_CYCLE` |
 | 3 | `CheckSingleFlow` | 检查数据面流的 rank、区间、元素对齐和同 rank 自重叠；原位操作仅警告 |
-| 4 | `CheckMemConflict` | 同 rank 区间重叠、至少一方写且两流无先后依赖时，报 `E_MEM_CONFLICT` |
+| 4 | `CheckMemConflict` | 通过 `MemConflictCheckerRegistry` 选择检查方式；同 rank 区间重叠、至少一方写且两流无先后依赖时，报 `E_MEM_CONFLICT` |
 | 5 | `SimulateSemantics` | 按 CSV 输入顺序模拟 `TRANS_MEM` / `REDUCE`，由算子契约附加离散化边界 |
 | 6 | `CheckOutputContract` | 通过 `OutputContractRegistry` 分发到各算子独立实现，比对输出来源哈希 |
 
