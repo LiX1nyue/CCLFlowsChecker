@@ -32,8 +32,8 @@ public:
         // 其中偏移 o 保存所有 rank 输入同一偏移 o 的规约结果（全局第 i 片）。
         SegmentHash expected;
         for (int source_rank : op.rank_ids) {
-            const uint64_t uid = SegmentAt(memory.at(source_rank), segment.start).uid;
-            CombineSegmentHash(expected, MakeInitialSegmentHash(uid));
+            const Segment& source = SegmentAt(memory.at(source_rank), segment.start);
+            CombineSegmentHash(expected, source.initial_hash);
         }
         return expected;
     }

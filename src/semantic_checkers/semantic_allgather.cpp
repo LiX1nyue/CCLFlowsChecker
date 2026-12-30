@@ -33,10 +33,12 @@ public:
         const size_t source_index = segment.start / slice_size;
         if (source_index >= op.rank_ids.size()) return {};
         const uint64_t input_offset = segment.start % slice_size;
-        const uint64_t uid =
-            SegmentAt(memory.at(op.rank_ids[source_index]), input_offset).uid;
-        return MakeInitialSegmentHash(uid);
+        const Segment& source =
+            SegmentAt(memory.at(op.rank_ids[source_index]), input_offset);
+        return source.initial_hash;
     }
+
+    bool ExpectedHashIsRankIndependent() const override { return true; }
 
     const char* ErrorCode() const override { return "E_ALLGATHER_SOURCE"; }
 };

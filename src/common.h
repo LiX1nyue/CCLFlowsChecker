@@ -88,6 +88,9 @@ struct Segment {
 
     // 来源语义哈希：初始为自身输入的哈希；REDUCE 时分别做加法和异或合并。
     SegmentHash hash;
+    // 该段作为原始输入时的固定哈希，供输出契约计算期望值时复用，
+    // 避免对同一 uid 反复构造 mt19937_64。
+    SegmentHash initial_hash;
 };
 
 using SemanticMemory = std::map<int, std::vector<Segment>>;

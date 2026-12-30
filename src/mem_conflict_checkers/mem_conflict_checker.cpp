@@ -1,33 +1,20 @@
 #include "mem_conflict_checker.h"
 
-#include <utility>
+namespace mem_conflict {
 
-MemConflictCheckerRegistry& MemConflictCheckerRegistry::Instance() {
-    static MemConflictCheckerRegistry registry;
-    return registry;
-}
+namespace {
 
-void MemConflictCheckerRegistry::Register(const std::string& name, Factory factory) {
-    factories_.emplace(name, std::move(factory));
-}
+// 流数量超过该阈值时使用分块 bitset 策略；否则使用依赖闭包策略。
+constexpr size_t kBitsetClosureThreshold = 4096;
 
-const MemConflictChecker* MemConflictCheckerRegistry::Find(const std::string& name) const {
-    const auto factory = factories_.find(name);
-    if (factory == factories_.end()) return nullptr;
-    auto instance = instances_.find(name);
-    if (instance == instances_.end()) {
-        instance = instances_.emplace(name, factory->second()).first;
+}  // namespace
+
+bool RunMemConflictCheck(const std::vector<Flow>& flows,
+                         std::vector<std::string>& details) {
+    if (flows.size() > kBitsetClosureThreshold) {
+        return CheckBitsetClosure(flows, details);
     }
-    return instance->second.get();
+    return CheckDependencyClosure(flows, details);
 }
 
-MemConflictCheckerRegistrar::MemConflictCheckerRegistrar(
-    std::initializer_list<const char*> names, MemConflictCheckerRegistry::Factory factory) {
-    for (const char* name : names) {
-        MemConflictCheckerRegistry::Instance().Register(name, factory);
-    }
-}
-
-const MemConflictChecker* SelectMemConflictChecker(const std::string& name) {
-    return MemConflictCheckerRegistry::Instance().Find(name);
-}
+}  // namespace mem_conflict

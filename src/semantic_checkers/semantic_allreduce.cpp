@@ -21,11 +21,13 @@ public:
         // AllReduce 后，每段都应合并所有参与 rank 在同一偏移处的原始输入。
         SegmentHash expected;
         for (int source_rank : op.rank_ids) {
-            const uint64_t uid = SegmentAt(memory.at(source_rank), segment.start).uid;
-            CombineSegmentHash(expected, MakeInitialSegmentHash(uid));
+            const Segment& source = SegmentAt(memory.at(source_rank), segment.start);
+            CombineSegmentHash(expected, source.initial_hash);
         }
         return expected;
     }
+
+    bool ExpectedHashIsRankIndependent() const override { return true; }
 
     const char* ErrorCode() const override { return "E_ALLREDUCE_SOURCE"; }
 };

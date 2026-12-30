@@ -32,6 +32,9 @@ public:
                                      size_t rank_index,
                                      const Segment& segment) const = 0;
 
+    // ExpectedHash 是否与 rank_index 无关；为 true 时同一偏移段可在各 rank 间复用缓存。
+    virtual bool ExpectedHashIsRankIndependent() const { return false; }
+
     // 来源哈希不匹配时使用的诊断错误码。
     virtual const char* ErrorCode() const = 0;
 };

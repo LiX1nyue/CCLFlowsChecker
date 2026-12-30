@@ -167,14 +167,7 @@ bool CheckSingleFlow(const std::vector<Flow>& flows, const OpSpec& op,
 }
 
 bool CheckMemConflict(const std::vector<Flow>& flows, std::vector<std::string>& details) {
-    // 选择检查方式：按默认名称从注册表取得当前实现，具体算法与 checker.cpp 解耦。
-    const MemConflictChecker* checker = SelectMemConflictChecker();
-    if (checker == nullptr) {
-        details.push_back(std::string("E_MEM_CONFLICT_CHECKER_NOT_FOUND name=") +
-                          kDefaultMemConflictCheckerName);
-        return false;
-    }
-    return checker->Check(flows, details);
+    return mem_conflict::RunMemConflictCheck(flows, details);
 }
 
 bool CheckMemConflict(const std::vector<Flow>& flows) {
@@ -212,20 +205,36 @@ bool CheckOutputContract(const SemanticMemory& memory,
     }
 
     bool passed = true;
+    const bool cache_expected = contract->ExpectedHashIsRankIndependent();
+    std::map<std::pair<uint64_t, uint64_t>, SegmentHash> expected_cache;
     for (size_t rank_index = 0; rank_index < op.rank_ids.size(); ++rank_index) {
         const int rank = op.rank_ids[rank_index];
         const uint64_t output_begin = contract->OutputWindowBegin(op, rank_index);
         const uint64_t output_end = contract->OutputWindowEnd(op, rank_index);
         const auto& segments = memory.at(rank);
-        for (const Segment& segment : segments) {
-            // 只比较当前算子该 rank 输出窗口内的原子段。
-            if (segment.start < output_begin || segment.start >= output_end ||
-                segment.start + segment.size > output_end) {
-                continue;
-            }
+        // 只遍历输出窗口内的原子段，避免每个 rank 扫描全部段后再过滤。
+        const auto first = std::lower_bound(
+            segments.begin(), segments.end(), output_begin,
+            [](const Segment& segment, uint64_t value) {
+                return segment.start < value;
+            });
+        for (auto it = first; it != segments.end() && it->start < output_end; ++it) {
+            const Segment& segment = *it;
+            if (segment.start + segment.size > output_end) continue;
 
-            const SegmentHash expected =
-                contract->ExpectedHash(memory, op, rank_index, segment);
+            SegmentHash expected;
+            if (cache_expected) {
+                const auto key = std::make_pair(segment.start, segment.size);
+                const auto cached = expected_cache.find(key);
+                if (cached == expected_cache.end()) {
+                    expected = contract->ExpectedHash(memory, op, rank_index, segment);
+                    expected_cache.emplace(key, expected);
+                } else {
+                    expected = cached->second;
+                }
+            } else {
+                expected = contract->ExpectedHash(memory, op, rank_index, segment);
+            }
             if (!(segment.hash == expected)) {
                 std::ostringstream detail;
                 detail << contract->ErrorCode() << " rank=" << rank << " interval=["

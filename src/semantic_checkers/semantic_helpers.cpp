@@ -57,6 +57,7 @@ SemanticMemory BuildMemorySegments(const std::vector<Flow>& flows,
             segment.size = boundaries[i + 1] - boundaries[i];
             // 初始状态下，每段数据都来自自身（即本 rank 的输入）
             segment.hash = MakeInitialSegmentHash(segment.uid);
+            segment.initial_hash = segment.hash;
         }
     }
     return memory;
