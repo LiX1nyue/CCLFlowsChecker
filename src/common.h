@@ -27,14 +27,16 @@ struct Flow {
     int dst_global_rank = -1;
 };
 
-// 来源集合哈希：加法哈希保留汇总信息，异或哈希保留集合信息。
+// 来源集合哈希：加法哈希保留汇总信息，异或哈希保留集合信息，计数记录元素个数。
 struct SegmentHash {
     uint64_t sum_hash = 0;
     uint64_t xor_hash = 0;
+    uint64_t count = 0;
 };
 
 inline bool operator==(const SegmentHash& lhs, const SegmentHash& rhs) {
-    return lhs.sum_hash == rhs.sum_hash && lhs.xor_hash == rhs.xor_hash;
+    return lhs.sum_hash == rhs.sum_hash && lhs.xor_hash == rhs.xor_hash &&
+           lhs.count == rhs.count;
 }
 
 // 进程级随机种子：优先取 random_device，不可用时回退到固定种子。
@@ -50,20 +52,32 @@ inline uint64_t HashSeed() {
     return seed;
 }
 
-// 根据原子段 uid 生成确定的 64 位初始哈希值（mt19937_64）。
-inline uint64_t InitialSegmentHash(uint64_t uid) {
-    std::mt19937_64 generator(HashSeed() ^ (uid * 0x9e3779b97f4a7c15ULL));
+// 根据原子段 uid 和域标签生成确定的 64 位初始哈希值（mt19937_64）。
+inline uint64_t InitialSegmentHash(uint64_t uid, uint64_t domain_tag) {
+    const uint64_t seed = HashSeed();
+    std::seed_seq seq{
+        static_cast<uint32_t>(seed),
+        static_cast<uint32_t>(seed >> 32),
+        static_cast<uint32_t>(uid),
+        static_cast<uint32_t>(uid >> 32),
+        static_cast<uint32_t>(domain_tag),
+        static_cast<uint32_t>(domain_tag >> 32),
+    };
+    std::mt19937_64 generator(seq);
     return generator();
 }
 
 inline SegmentHash MakeInitialSegmentHash(uint64_t uid) {
-    const uint64_t hash = InitialSegmentHash(uid);
-    return {hash, hash};
+    // 使用不同域标签为加法哈希和异或哈希生成相互独立的初值。
+    constexpr uint64_t kSumDomain = 0x243f6a8885a308d3ULL;
+    constexpr uint64_t kXorDomain = 0x13198a2e03707344ULL;
+    return {InitialSegmentHash(uid, kSumDomain), InitialSegmentHash(uid, kXorDomain), 1};
 }
 
 inline void CombineSegmentHash(SegmentHash& dst, const SegmentHash& src) {
     dst.sum_hash += src.sum_hash;
     dst.xor_hash ^= src.xor_hash;
+    dst.count += src.count;
 }
 
 // 一段连续内存的语义（原子区间）

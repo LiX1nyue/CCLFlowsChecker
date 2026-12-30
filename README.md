@@ -84,9 +84,9 @@ op=allreduce output contract matched
 
 - 预先按全部数据面流的偏移端点、`[0, data_size)` 和参与 rank 划分离散区间；
 - 每个 rank 的所有区间初始来源均为自身输入哈希；
-- 每段维护两个 `unsigned long long` 哈希：加法哈希和异或哈希；
-- `TRANS_MEM` 覆盖目标哈希，同 rank 区间重叠时先取源快照；
-- `REDUCE` 对目标与源哈希分别做加法和异或合并，当前不检查目标预填或 `reduce_op`；
+- 每段维护两个 `unsigned long long` 哈希（加法哈希和异或哈希）以及元素计数 `count`；
+- `TRANS_MEM` 覆盖目标哈希与计数，同 rank 区间重叠时先取源快照；
+- `REDUCE` 对目标与源哈希分别做加法和异或合并，并累加计数，当前不检查目标预填或 `reduce_op`；
 - 控制面流以及其他非 `TRANS_MEM` / `REDUCE` 任务类型不参与数据语义模拟。
 
 ## 命令行
@@ -113,7 +113,7 @@ op=allreduce output contract matched
 
 ## 当前契约比对规则
 
-支持 `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather`，分别实现在 `src/semantic_checkers/semantic_allreduce.cpp`、`src/semantic_checkers/semantic_reducescatter.cpp`、`src/semantic_checkers/semantic_allgather.cpp`，通过 `src/semantic_checkers/semantic_checker.h` 中的 `OutputContract` 接口和注册表自注册；该头文件仅保留声明，通用语义检查逻辑位于 `src/checker.cpp`。通用检查器对每个参与 rank 的输出窗口逐个比较模拟后的原子段，实际来源哈希（加法哈希与异或哈希）必须同时与预期哈希相等：
+支持 `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather`，分别实现在 `src/semantic_checkers/semantic_allreduce.cpp`、`src/semantic_checkers/semantic_reducescatter.cpp`、`src/semantic_checkers/semantic_allgather.cpp`，通过 `src/semantic_checkers/semantic_checker.h` 中的 `OutputContract` 接口和注册表自注册；该头文件仅保留声明，通用语义检查逻辑位于 `src/checker.cpp`。通用检查器对每个参与 rank 的输出窗口逐个比较模拟后的原子段，实际来源哈希（加法哈希、异或哈希与元素计数）必须同时与预期相等：
 
 - `allreduce`：所有 rank 输出 `[0, data_size)`，每段预期哈希由全部 `rankIds` 在相同偏移处的原始输入哈希合并得到；失败报 `E_ALLREDUCE_SOURCE`；
 - `reduce_scatter`：采用 in-place 分片布局，rank `r_i`（`i` 为 `rankIds` 下标）的输出窗口为 `[i*c, (i+1)*c)`（`c = data_size / rankIds.size()`），偏移 `i*c + x` 的预期哈希由全部 `rankIds` 在输入偏移 `i*c + x` 处的原始输入哈希合并得到；失败报 `E_REDUCESCATTER_SOURCE`；

@@ -412,7 +412,8 @@ namespace {
 
 std::string FormatHash(const SegmentHash& hash) {
     std::ostringstream text;
-    text << "{sum=" << hash.sum_hash << ",xor=" << hash.xor_hash << '}';
+    text << "{sum=" << hash.sum_hash << ",xor=" << hash.xor_hash
+         << ",count=" << hash.count << '}';
     return text.str();
 }
 
