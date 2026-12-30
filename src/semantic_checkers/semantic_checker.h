@@ -26,13 +26,13 @@ public:
     virtual uint64_t OutputWindowBegin(const OpSpec& op, size_t rank_index) const = 0;
     virtual uint64_t OutputWindowEnd(const OpSpec& op, size_t rank_index) const = 0;
 
-    // 计算 rank_index 对应输出段 segment 的期望来源 uid 集合。
-    virtual std::set<uint64_t> ExpectedSources(const SemanticMemory& memory,
-                                               const OpSpec& op,
-                                               size_t rank_index,
-                                               const Segment& segment) const = 0;
+    // 计算 rank_index 对应输出段 segment 的期望来源哈希。
+    virtual SegmentHash ExpectedHash(const SemanticMemory& memory,
+                                     const OpSpec& op,
+                                     size_t rank_index,
+                                     const Segment& segment) const = 0;
 
-    // 来源集合不匹配时使用的诊断错误码。
+    // 来源哈希不匹配时使用的诊断错误码。
     virtual const char* ErrorCode() const = 0;
 };
 

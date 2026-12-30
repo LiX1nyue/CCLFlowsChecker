@@ -13,8 +13,8 @@
 - 读取九列/十一列 flows CSV 和 input JSON；
 - 校验已解析流的 ID、任务类型、rank 字段以及 `deps` / `children` 的双向一致性；
 - 按 CSV 文件名中的 `op_<下标>_...` 绑定 `ops[]`（简化绑定规则，见下文）；
-- 每个 rank 一块逻辑内存的静态原子区间语义模拟，支持 `TRANS_MEM`（覆盖写）和 `REDUCE`（来源集合合并）；
-- `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather` 的最终来源集合比对；
+- 每个 rank 一块逻辑内存的静态原子区间语义模拟，支持 `TRANS_MEM`（覆盖写）和 `REDUCE`（来源哈希合并）；
+- `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather` 的最终来源哈希比对；
 - 算子语义检查解耦：每个算子独立实现 `OutputContract` 并自注册，`checker.cpp` 不包含具体算子契约。
 
 尚未实现：
@@ -78,14 +78,15 @@ op=allreduce output contract matched
 | 3 | `CheckSingleFlow` | 检查数据面流的 rank、区间、元素对齐和同 rank 自重叠；原位操作仅警告 |
 | 4 | `CheckMemConflict` | 同 rank 区间重叠、至少一方写且两流无先后依赖时，报 `E_MEM_CONFLICT` |
 | 5 | `SimulateSemantics` | 按 CSV 输入顺序模拟 `TRANS_MEM` / `REDUCE`，由算子契约附加离散化边界 |
-| 6 | `CheckOutputContract` | 通过 `OutputContractRegistry` 分发到各算子独立实现，比对输出来源集合 |
+| 6 | `CheckOutputContract` | 通过 `OutputContractRegistry` 分发到各算子独立实现，比对输出来源哈希 |
 
 语义模拟特点：
 
 - 预先按全部数据面流的偏移端点、`[0, data_size)` 和参与 rank 划分离散区间；
-- 每个 rank 的所有区间初始来源均为自身输入；
-- `TRANS_MEM` 覆盖目标来源，同 rank 区间重叠时先取源快照；
-- `REDUCE` 将源来源并入目标来源集合，当前不检查目标预填或 `reduce_op`；
+- 每个 rank 的所有区间初始来源均为自身输入哈希；
+- 每段维护两个 `unsigned long long` 哈希：加法哈希和异或哈希；
+- `TRANS_MEM` 覆盖目标哈希，同 rank 区间重叠时先取源快照；
+- `REDUCE` 对目标与源哈希分别做加法和异或合并，当前不检查目标预填或 `reduce_op`；
 - 控制面流以及其他非 `TRANS_MEM` / `REDUCE` 任务类型不参与数据语义模拟。
 
 ## 命令行
@@ -112,11 +113,11 @@ op=allreduce output contract matched
 
 ## 当前契约比对规则
 
-支持 `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather`，分别实现在 `src/semantic_checkers/semantic_allreduce.cpp`、`src/semantic_checkers/semantic_reducescatter.cpp`、`src/semantic_checkers/semantic_allgather.cpp`，通过 `src/semantic_checkers/semantic_checker.h` 中的 `OutputContract` 接口和注册表自注册；该头文件仅保留声明，通用语义检查逻辑位于 `src/checker.cpp`。通用检查器对每个参与 rank 的输出窗口逐个比较模拟后的原子段，实际来源集合必须与预期集合完全相等：
+支持 `allreduce`、`reduce_scatter` / `reducescatter`、`allgather` / `all_gather`，分别实现在 `src/semantic_checkers/semantic_allreduce.cpp`、`src/semantic_checkers/semantic_reducescatter.cpp`、`src/semantic_checkers/semantic_allgather.cpp`，通过 `src/semantic_checkers/semantic_checker.h` 中的 `OutputContract` 接口和注册表自注册；该头文件仅保留声明，通用语义检查逻辑位于 `src/checker.cpp`。通用检查器对每个参与 rank 的输出窗口逐个比较模拟后的原子段，实际来源哈希（加法哈希与异或哈希）必须同时与预期哈希相等：
 
-- `allreduce`：所有 rank 输出 `[0, data_size)`，每段预期来源为全部 `rankIds` 在相同偏移处的原始输入；失败报 `E_ALLREDUCE_SOURCE`；
-- `reduce_scatter`：采用 in-place 分片布局，rank `r_i`（`i` 为 `rankIds` 下标）的输出窗口为 `[i*c, (i+1)*c)`（`c = data_size / rankIds.size()`），偏移 `i*c + x` 的预期来源为全部 `rankIds` 在输入偏移 `i*c + x` 处的原始输入；失败报 `E_REDUCESCATTER_SOURCE`；
-- `allgather`：所有 rank 输出 `[0, data_size)`，第 `k` 段预期来源为 `rankIds[k]` 的输入 `[0, c)`；失败报 `E_ALLGATHER_SOURCE`；
+- `allreduce`：所有 rank 输出 `[0, data_size)`，每段预期哈希由全部 `rankIds` 在相同偏移处的原始输入哈希合并得到；失败报 `E_ALLREDUCE_SOURCE`；
+- `reduce_scatter`：采用 in-place 分片布局，rank `r_i`（`i` 为 `rankIds` 下标）的输出窗口为 `[i*c, (i+1)*c)`（`c = data_size / rankIds.size()`），偏移 `i*c + x` 的预期哈希由全部 `rankIds` 在输入偏移 `i*c + x` 处的原始输入哈希合并得到；失败报 `E_REDUCESCATTER_SOURCE`；
+- `allgather`：所有 rank 输出 `[0, data_size)`，第 `k` 段预期哈希为 `rankIds[k]` 的输入 `[0, c)` 对应段哈希；失败报 `E_ALLGATHER_SOURCE`；
 - 非以上算子输出 `E_UNSUPPORTED_OP op=...`。
 
 当前不单独检查输出缺口、`is_reduce` 属性或 `reduce_op` 类型。

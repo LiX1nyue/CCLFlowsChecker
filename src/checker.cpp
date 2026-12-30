@@ -89,7 +89,7 @@ Memory BuildMemorySegments(const std::vector<Flow>& flows,
     std::sort(boundaries.begin(), boundaries.end());
     boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
 
-    // 3. 为每个 rank 的每个原子区间创建 Segment，分配全局 uid 并初始化来源
+    // 3. 为每个 rank 的每个原子区间创建 Segment，分配全局 uid 并初始化来源哈希
     uint64_t next_uid = 0;
     for (auto& [rank, segments] : memory) {
         segments.resize(boundaries.size() - 1);
@@ -99,25 +99,10 @@ Memory BuildMemorySegments(const std::vector<Flow>& flows,
             segment.start = boundaries[i];
             segment.size = boundaries[i + 1] - boundaries[i];
             // 初始状态下，每段数据都来自自身（即本 rank 的输入）
-            segment.sources.insert(segment.uid);
+            segment.hash = MakeInitialSegmentHash(segment.uid);
         }
     }
     return memory;
-}
-
-void MergeSources(std::set<uint64_t>& dst, const std::set<uint64_t>& src) {
-    // 少量新增来源直接插入，避免扫描较大的目标集合。
-    if (src.size() < dst.size()) {
-        dst.insert(src.begin(), src.end());
-        return;
-    }
-
-    // 否则按 uid 归并，直接在已定位的位置插入缺失来源。
-    auto pos = dst.begin();
-    for (uint64_t uid : src) {
-        while (pos != dst.end() && *pos < uid) ++pos;
-        if (pos == dst.end() || *pos != uid) dst.insert(pos, uid);
-    }
 }
 
 // 流的起止偏移都已参与划分，可直接按段起点二分定位。
@@ -130,7 +115,7 @@ auto FindSegment(std::vector<Segment>& segments, uint64_t offset) {
 
 void ExecuteDataFlow(const Flow& flow, Memory& memory) {
     const bool same_rank = flow.src_rank == flow.dst_rank;
-    // 完全相同的区间自拷贝或自归约都不会改变来源集合。
+    // 完全相同的区间自拷贝或自归约都不会改变来源哈希。
     if (same_rank && flow.src_offset == flow.dst_offset) return;
 
     auto& src_segments = memory[flow.src_rank];
@@ -149,11 +134,11 @@ void ExecuteDataFlow(const Flow& flow, Memory& memory) {
     const bool overwrite = flow.task_type == "TRANS_MEM";
     uint64_t pos = 0;
     while (pos < flow.datasize) {
-        // 一个目标段可能对应多个源段，覆盖写仅在首次进入目标段时替换来源。
+        // 一个目标段可能对应多个源段，覆盖写仅在首次进入目标段时替换哈希。
         if (overwrite && dst->start == flow.dst_offset + pos) {
-            dst->sources = src->sources;
+            dst->hash = src->hash;
         } else {
-            MergeSources(dst->sources, src->sources);
+            CombineSegmentHash(dst->hash, src->hash);
         }
 
         const uint64_t src_end = src->start + src->size - flow.src_offset;
@@ -425,28 +410,9 @@ OutputContractRegistrar::OutputContractRegistrar(std::initializer_list<const cha
 
 namespace {
 
-std::map<uint64_t, std::pair<int, uint64_t>> BuildOrigins(const SemanticMemory& memory) {
-    std::map<uint64_t, std::pair<int, uint64_t>> origins;
-    for (const auto& [rank, segments] : memory) {
-        for (const Segment& segment : segments) {
-            origins.emplace(segment.uid, std::pair<int, uint64_t>{rank, segment.start});
-        }
-    }
-    return origins;
-}
-
-std::string FormatSources(const std::set<uint64_t>& sources,
-                          const std::map<uint64_t, std::pair<int, uint64_t>>& origins) {
+std::string FormatHash(const SegmentHash& hash) {
     std::ostringstream text;
-    text << '{';
-    bool first = true;
-    for (uint64_t uid : sources) {
-        if (!first) text << ',';
-        const auto& [rank, offset] = origins.at(uid);
-        text << rank << '@' << offset;
-        first = false;
-    }
-    text << '}';
+    text << "{sum=" << hash.sum_hash << ",xor=" << hash.xor_hash << '}';
     return text.str();
 }
 
@@ -464,9 +430,6 @@ bool CheckOutputContract(const SemanticMemory& memory,
         return false;
     }
 
-    // 记录每个原子段 uid 对应的输入坐标，用于失败时打印可读的来源集合。
-    const auto origins = BuildOrigins(memory);
-
     bool passed = true;
     for (size_t rank_index = 0; rank_index < op.rank_ids.size(); ++rank_index) {
         const int rank = op.rank_ids[rank_index];
@@ -480,14 +443,14 @@ bool CheckOutputContract(const SemanticMemory& memory,
                 continue;
             }
 
-            const std::set<uint64_t> expected =
-                contract->ExpectedSources(memory, op, rank_index, segment);
-            if (segment.sources != expected) {
+            const SegmentHash expected =
+                contract->ExpectedHash(memory, op, rank_index, segment);
+            if (!(segment.hash == expected)) {
                 std::ostringstream detail;
                 detail << contract->ErrorCode() << " rank=" << rank << " interval=["
                        << segment.start << ',' << segment.start + segment.size
-                       << ") expected=" << FormatSources(expected, origins)
-                       << " actual=" << FormatSources(segment.sources, origins);
+                       << ") expected=" << FormatHash(expected)
+                       << " actual=" << FormatHash(segment.hash);
                 details.push_back(detail.str());
                 passed = false;
             }

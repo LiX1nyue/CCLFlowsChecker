@@ -23,19 +23,19 @@ public:
         return op.data_size;
     }
 
-    std::set<uint64_t> ExpectedSources(const SemanticMemory& memory,
-                                       const OpSpec& op,
-                                       size_t,
-                                       const Segment& segment) const override {
+    SegmentHash ExpectedHash(const SemanticMemory& memory,
+                             const OpSpec& op,
+                             size_t,
+                             const Segment& segment) const override {
         // AllGather 的输出第 k 段来自 rank r_k 的输入 [0, c)。
         const uint64_t slice_size = SliceSize(op);
         if (slice_size == 0) return {};
         const size_t source_index = segment.start / slice_size;
         if (source_index >= op.rank_ids.size()) return {};
         const uint64_t input_offset = segment.start % slice_size;
-        std::set<uint64_t> expected;
-        expected.insert(SegmentAt(memory.at(op.rank_ids[source_index]), input_offset).uid);
-        return expected;
+        const uint64_t uid =
+            SegmentAt(memory.at(op.rank_ids[source_index]), input_offset).uid;
+        return MakeInitialSegmentHash(uid);
     }
 
     const char* ErrorCode() const override { return "E_ALLGATHER_SOURCE"; }

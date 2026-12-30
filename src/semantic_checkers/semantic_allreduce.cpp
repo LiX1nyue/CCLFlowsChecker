@@ -14,14 +14,15 @@ public:
         return op.data_size;
     }
 
-    std::set<uint64_t> ExpectedSources(const SemanticMemory& memory,
-                                       const OpSpec& op,
-                                       size_t,
-                                       const Segment& segment) const override {
+    SegmentHash ExpectedHash(const SemanticMemory& memory,
+                             const OpSpec& op,
+                             size_t,
+                             const Segment& segment) const override {
         // AllReduce 后，每段都应合并所有参与 rank 在同一偏移处的原始输入。
-        std::set<uint64_t> expected;
+        SegmentHash expected;
         for (int source_rank : op.rank_ids) {
-            expected.insert(SegmentAt(memory.at(source_rank), segment.start).uid);
+            const uint64_t uid = SegmentAt(memory.at(source_rank), segment.start).uid;
+            CombineSegmentHash(expected, MakeInitialSegmentHash(uid));
         }
         return expected;
     }

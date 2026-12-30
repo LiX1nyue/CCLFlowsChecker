@@ -24,15 +24,16 @@ public:
         return (rank_index + 1) * slice_size;
     }
 
-    std::set<uint64_t> ExpectedSources(const SemanticMemory& memory,
-                                       const OpSpec& op,
-                                       size_t,
-                                       const Segment& segment) const override {
+    SegmentHash ExpectedHash(const SemanticMemory& memory,
+                             const OpSpec& op,
+                             size_t,
+                             const Segment& segment) const override {
         // in-place 分片布局：rank r_i 的输出窗口为 [i*c, (i+1)*c)，
         // 其中偏移 o 保存所有 rank 输入同一偏移 o 的规约结果（全局第 i 片）。
-        std::set<uint64_t> expected;
+        SegmentHash expected;
         for (int source_rank : op.rank_ids) {
-            expected.insert(SegmentAt(memory.at(source_rank), segment.start).uid);
+            const uint64_t uid = SegmentAt(memory.at(source_rank), segment.start).uid;
+            CombineSegmentHash(expected, MakeInitialSegmentHash(uid));
         }
         return expected;
     }

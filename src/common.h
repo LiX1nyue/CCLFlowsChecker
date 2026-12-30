@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -26,15 +27,53 @@ struct Flow {
     int dst_global_rank = -1;
 };
 
+// 来源集合哈希：加法哈希保留汇总信息，异或哈希保留集合信息。
+struct SegmentHash {
+    uint64_t sum_hash = 0;
+    uint64_t xor_hash = 0;
+};
+
+inline bool operator==(const SegmentHash& lhs, const SegmentHash& rhs) {
+    return lhs.sum_hash == rhs.sum_hash && lhs.xor_hash == rhs.xor_hash;
+}
+
+// 进程级随机种子：优先取 random_device，不可用时回退到固定种子。
+inline uint64_t HashSeed() {
+    static const uint64_t seed = []() -> uint64_t {
+        try {
+            std::random_device device;
+            return (static_cast<uint64_t>(device()) << 32) ^ device();
+        } catch (...) {
+            return 50066427;
+        }
+    }();
+    return seed;
+}
+
+// 根据原子段 uid 生成确定的 64 位初始哈希值（mt19937_64）。
+inline uint64_t InitialSegmentHash(uint64_t uid) {
+    std::mt19937_64 generator(HashSeed() ^ (uid * 0x9e3779b97f4a7c15ULL));
+    return generator();
+}
+
+inline SegmentHash MakeInitialSegmentHash(uint64_t uid) {
+    const uint64_t hash = InitialSegmentHash(uid);
+    return {hash, hash};
+}
+
+inline void CombineSegmentHash(SegmentHash& dst, const SegmentHash& src) {
+    dst.sum_hash += src.sum_hash;
+    dst.xor_hash ^= src.xor_hash;
+}
+
 // 一段连续内存的语义（原子区间）
 struct Segment {
     uint64_t uid = 0;    // 原子段唯一标识
     uint64_t start = 0;  // 段起点（字节）
     uint64_t size = 0;   // 段长度（字节）
 
-    // 来源集合：直接保存来源原子段的 uid
-    // 初始/纯搬运只有一个来源；多个来源即表示经历过 reduce 合并（默认 sum）
-    std::set<uint64_t> sources;
+    // 来源语义哈希：初始为自身输入的哈希；REDUCE 时分别做加法和异或合并。
+    SegmentHash hash;
 };
 
 using SemanticMemory = std::map<int, std::vector<Segment>>;
