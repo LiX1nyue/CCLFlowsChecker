@@ -101,4 +101,11 @@ struct OpSpec {
     uint64_t data_size = 0;
     std::vector<int> rank_ids;
     std::string data_type;  // 由当前算子决定流的元素对齐要求
+
+    // 逻辑缓冲区配置（不来自 input.json）：
+    //   数据区 [0, data_size)，空洞 [data_size, data_size + 1)，
+    //   缓冲区 [buffer_base, buffer_base + buffer_size)，buffer_base = data_size + 1。
+    bool buffer_enabled = false;
+    uint64_t buffer_base = 0;
+    uint64_t buffer_size = 0;
 };

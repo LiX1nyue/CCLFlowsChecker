@@ -104,6 +104,10 @@ op=allreduce output contract matched
 | `-f` / `--flows <file>` | flows CSV 路径 |
 | `-o` / `--output <file>` | 结果输出文件，默认输出到标准输出 |
 | `--no-check-mem-conflict` | 跳过阶段 4 并发内存冲突检查；默认开启 |
+| `--enable-buffer` | 开启逻辑缓冲区，默认关闭；开启后数据区 `[0, data_size)`、空洞 `[data_size, data_size + 1)`、缓冲区 `[data_size + 1, data_size + 1 + buffer_size)` |
+| `--buffer-size <bytes>` | 逻辑缓冲区大小，必须与 `--enable-buffer` 一起使用；省略时默认等于当前 op 的 `data_size` |
+
+开启 `--enable-buffer` 后，每条数据面流的源/目标区间必须各自完整落在数据区或缓冲区之一，不能跨区或包含空洞地址 `data_size`，否则报 `E_RANGE`；缓冲区内的偏移按相对缓冲区基址 `data_size + 1` 检查元素对齐。语义模拟仍只校验算子输出窗口 `[0, data_size)`，缓冲区不参与输出契约检查，可作为数据搬运的中间暂存区。
 
 当前算子绑定规则：从 `--flows` 路径中查找 `op_`，截取其后到下一个 `_` 的数字作为 `ops[]` 下标；若路径中没有 `op_`，则取 `ops[0]`。尚未支持 `--op-index`、算子名校验和批量模式。
 

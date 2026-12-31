@@ -1,6 +1,7 @@
 #include "checker.h"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -141,14 +142,40 @@ bool CheckSingleFlow(const std::vector<Flow>& flows, const OpSpec& op,
             return false;
         }
 
-        // 先验证长度，再用减法比较最大合法起点，避免 offset + datasize 回绕。
-        if (flow.datasize == 0 || flow.datasize > op.data_size ||
-            flow.src_offset > op.data_size - flow.datasize ||
-            flow.dst_offset > op.data_size - flow.datasize) {
+        // 一条流的每个地址区间必须完整落在单一区域内：数据区 [0, D) 或
+        // （开启缓冲区时）缓冲区 [D + 1, D + 1 + B)。区间不能跨区，也不能包含
+        // 空洞地址 D。先用减法比较最大合法起点，避免 offset + datasize 回绕。
+        const auto valid_range = [&op](uint64_t offset, uint64_t len, bool& in_buffer) {
+            in_buffer = false;
+            if (offset <= op.data_size && len <= op.data_size - offset) return true;
+            const uint64_t max = std::numeric_limits<uint64_t>::max();
+            if (!op.buffer_enabled || op.buffer_size == 0 || op.data_size == max ||
+                op.buffer_base != op.data_size + 1 ||
+                op.buffer_size > max - op.buffer_base) {
+                return false;
+            }
+            const uint64_t buffer_end = op.buffer_base + op.buffer_size;
+            if (offset >= op.buffer_base && offset <= buffer_end &&
+                len <= buffer_end - offset) {
+                in_buffer = true;
+                return true;
+            }
+            return false;
+        };
+        bool src_in_buffer = false;
+        bool dst_in_buffer = false;
+        if (flow.datasize == 0 ||
+            !valid_range(flow.src_offset, flow.datasize, src_in_buffer) ||
+            !valid_range(flow.dst_offset, flow.datasize, dst_in_buffer)) {
             details.push_back("E_RANGE flow_id=" + flow.flow_id);
             return false;
         }
-        if (flow.src_offset % elem_size || flow.dst_offset % elem_size || flow.datasize % elem_size) {
+        // 元素对齐按所在区域的相对偏移判断；缓冲区基址 D + 1 本身不一定按元素对齐。
+        const uint64_t src_base = src_in_buffer ? op.buffer_base : 0;
+        const uint64_t dst_base = dst_in_buffer ? op.buffer_base : 0;
+        if ((flow.src_offset - src_base) % elem_size ||
+            (flow.dst_offset - dst_base) % elem_size ||
+            flow.datasize % elem_size) {
             details.push_back("E_ALIGNMENT flow_id=" + flow.flow_id + " data_type=" + op.data_type);
             return false;
         }
